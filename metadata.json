@@ -1,0 +1,6 @@
+{
+  "name": "LifeStream - Blood Donor Network",
+  "description": "A real-time, location-based platform connecting blood donors with recipients during emergencies.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": []
+}

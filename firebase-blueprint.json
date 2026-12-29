@@ -1,0 +1,90 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Details of a donor or recipient",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"] },
+        "location": {
+          "type": "object",
+          "properties": {
+            "geohash": { "type": "string" },
+            "lat": { "type": "number" },
+            "lng": { "type": "number" }
+          }
+        },
+        "lastDonationDate": { "type": "string", "format": "date-time" },
+        "isDonor": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "bloodGroup", "createdAt"]
+    },
+    "Hospital": {
+      "title": "Hospital",
+      "description": "Hospital details and inventory",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "location": {
+          "type": "object",
+          "properties": {
+            "lat": { "type": "number" },
+            "lng": { "type": "number" }
+          }
+        },
+        "inventory": {
+          "type": "object",
+          "properties": {
+            "A+": { "type": "string" },
+            "A-": { "type": "string" },
+            "B+": { "type": "string" },
+            "B-": { "type": "string" },
+            "O+": { "type": "string" },
+            "O-": { "type": "string" },
+            "AB+": { "type": "string" },
+            "AB-": { "type": "string" }
+          }
+        },
+        "isOpen247": { "type": "boolean" }
+      }
+    },
+    "SOSRequest": {
+      "title": "SOS Request",
+      "description": "Emergency blood request",
+      "type": "object",
+      "properties": {
+        "requesterId": { "type": "string" },
+        "bloodGroup": { "type": "string" },
+        "location": {
+          "type": "object",
+          "properties": {
+            "lat": { "type": "number" },
+            "lng": { "type": "number" }
+          }
+        },
+        "status": { "type": "string", "enum": ["active", "resolved", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profiles and donation preferences"
+    },
+    "/hospitals/{hospitalId}": {
+      "schema": "Hospital",
+      "description": "Hospital records and real-time inventory"
+    },
+    "/sos_requests/{requestId}": {
+      "schema": "SOSRequest",
+      "description": "Active emergency broadcasts"
+    }
+  }
+}
