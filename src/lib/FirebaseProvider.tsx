@@ -50,6 +50,14 @@ const AuthContext = createContext<AuthContextType>({
 export const useFirebase = () => useContext(AuthContext);
 
 async function parseJsonResponse(res: Response) {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      res.ok
+        ? 'Auth server returned an unexpected response. Make sure the app is running with "npm run dev" or "npm start".'
+        : `Auth server unavailable (${res.status}). Start the server with "npm run dev" or "npm start".`
+    );
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data?.error || `Request failed (${res.status})`);
@@ -91,6 +99,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       body: JSON.stringify({ email, password }),
     });
     const data = await parseJsonResponse(res);
+    if (!data?.user?.uid) {
+      throw new Error('Sign in failed: server did not return a user session.');
+    }
     setUser(data.user);
     setDataVersion((v) => v + 1);
     return data.user;
@@ -104,6 +115,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       body: JSON.stringify(params),
     });
     const data = await parseJsonResponse(res);
+    if (!data?.user?.uid) {
+      throw new Error('Sign up failed: server did not return a user session.');
+    }
     setUser(data.user);
     setDataVersion((v) => v + 1);
     return data.user;

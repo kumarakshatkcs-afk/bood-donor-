@@ -7,6 +7,159 @@ import path from 'node:path';
 const BLOOD_GROUPS = new Set(['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-']);
 const COOKIE_NAME = 'lifestream_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const OSM_USER_AGENT = 'LifeStreamBloodDonorApp/1.0 (https://github.com/kumarakshatkcs-afk/BLOOD-DONOR-)';
+const GEO_CACHE_TTL_MS = 15 * 60 * 1000;
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const r1 = (lat1 * Math.PI) / 180;
+  const r2 = (lat2 * Math.PI) / 180;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(r1) * Math.cos(r2) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        'User-Agent': OSM_USER_AGENT,
+        Accept: 'application/json',
+        ...(options.headers || {}),
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${new URL(url).hostname}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeOverpassElements(elements, centerLat, centerLng) {
+  const seen = new Set();
+  const places = [];
+  for (const el of elements) {
+    const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
+    const lng = typeof el.lon === 'number' ? el.lon : el.center?.lon;
+    if (typeof lat !== 'number' || typeof lng !== 'number') continue;
+    const tags = el.tags || {};
+    const name = String(tags.name || tags['name:en'] || '').trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const addrParts = [
+      tags['addr:street'],
+      tags['addr:suburb'] || tags['addr:neighbourhood'],
+      tags['addr:city'],
+    ].filter(Boolean);
+    const opening = String(tags.opening_hours || '');
+    const isBloodBank = tags.healthcare === 'blood_bank' || /blood/i.test(name);
+
+    places.push({
+      id: `osm-${el.type}-${el.id}`,
+      name,
+      address: addrParts.length > 0 ? addrParts.join(', ') : `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+      phone: tags.phone || tags['contact:phone'] || tags['emergency:phone'] || 'Not listed',
+      lat,
+      lng,
+      distanceKm: haversineKm(centerLat, centerLng, lat, lng),
+      isBloodBank,
+      isOpen247: opening.includes('24/7') || tags.emergency === 'yes',
+      emergency: tags.emergency === 'yes',
+      source: 'osm',
+    });
+  }
+  return places.sort((a, b) => a.distanceKm - b.distanceKm);
+}
+
+async function fetchHospitalsFromOsm(lat, lng, radiusMeters) {
+  const query = `[out:json][timeout:12];(
+    node["amenity"="hospital"](around:${radiusMeters},${lat},${lng});
+    way["amenity"="hospital"](around:${radiusMeters},${lat},${lng});
+    node["healthcare"="blood_bank"](around:${radiusMeters},${lat},${lng});
+    way["healthcare"="blood_bank"](around:${radiusMeters},${lat},${lng});
+    node["amenity"="clinic"]["emergency"="yes"](around:${radiusMeters},${lat},${lng});
+  );out center tags 40;`;
+
+  const overpassUrls = [
+    `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`,
+    `https://lz4.overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`,
+    `https://overpass.kumi.systems/api/interpreter?data=${encodeURIComponent(query)}`,
+  ];
+
+  for (const url of overpassUrls) {
+    try {
+      const data = await fetchJsonWithTimeout(url, {}, 12000);
+      const elements = Array.isArray(data?.elements) ? data.elements : [];
+      const places = normalizeOverpassElements(elements, lat, lng);
+      if (places.length > 0) return places;
+    } catch {
+      // Try next mirror or Nominatim fallback
+    }
+  }
+
+  // Fallback: OpenStreetMap Nominatim bounded search for hospitals & blood banks
+  const deltaLat = radiusMeters / 111000;
+  const deltaLng = radiusMeters / (111000 * Math.max(Math.cos((lat * Math.PI) / 180), 0.2));
+  const viewbox = [
+    (lng - deltaLng).toFixed(5),
+    (lat + deltaLat).toFixed(5),
+    (lng + deltaLng).toFixed(5),
+    (lat - deltaLat).toFixed(5),
+  ].join(',');
+
+  const queries = [
+    { q: 'hospital', isBloodBank: false },
+    { q: 'blood bank', isBloodBank: true },
+  ];
+  const seen = new Set();
+  const fallbackPlaces = [];
+
+  for (const item of queries) {
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(item.q)}&limit=20&bounded=1&viewbox=${viewbox}`;
+      const rows = await fetchJsonWithTimeout(url, {}, 10000);
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        const rLat = Number(row.lat);
+        const rLng = Number(row.lon);
+        const name = String(row.name || String(row.display_name || '').split(',')[0] || '').trim();
+        if (!name || !Number.isFinite(rLat) || !Number.isFinite(rLng)) continue;
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const parts = String(row.display_name || '').split(',').map((p) => p.trim()).slice(1, 4).filter(Boolean);
+        fallbackPlaces.push({
+          id: `nom-${row.osm_type || 'node'}-${row.osm_id || row.place_id}`,
+          name,
+          address: parts.length > 0 ? parts.join(', ') : `${rLat.toFixed(4)}, ${rLng.toFixed(4)}`,
+          phone: 'Not listed',
+          lat: rLat,
+          lng: rLng,
+          distanceKm: haversineKm(lat, lng, rLat, rLng),
+          isBloodBank: item.isBloodBank || /blood/i.test(name),
+          isOpen247: false,
+          emergency: false,
+          source: 'osm',
+        });
+      }
+    } catch {
+      // Continue with remaining queries
+    }
+  }
+
+  return fallbackPlaces.sort((a, b) => a.distanceKm - b.distanceKm);
+}
 
 function parseCookies(cookieHeader = '') {
   const cookies = {};
@@ -16,7 +169,11 @@ function parseCookies(cookieHeader = '') {
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
     if (key) {
-      cookies[key] = decodeURIComponent(val);
+      try {
+        cookies[key] = decodeURIComponent(val);
+      } catch {
+        cookies[key] = val;
+      }
     }
   }
   return cookies;
@@ -203,8 +360,75 @@ export function createApiApp(dbPath = path.resolve(process.cwd(), 'data', 'lifes
     return row;
   };
 
+  const hospitalsCache = new Map();
+  const reverseGeoCache = new Map();
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, database: 'sqlite' });
+  });
+
+  app.get('/api/hospitals/nearby', async (req, res) => {
+    const lat = Number(req.query?.lat);
+    const lng = Number(req.query?.lng);
+    const radiusRaw = Number(req.query?.radius || 10000);
+    const radiusMeters = Number.isFinite(radiusRaw) ? Math.min(Math.max(radiusRaw, 1000), 25000) : 10000;
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      res.status(400).json({ error: 'Valid lat and lng query parameters are required.' });
+      return;
+    }
+
+    const cacheKey = `${lat.toFixed(2)}:${lng.toFixed(2)}:${Math.round(radiusMeters / 1000)}`;
+    const cached = hospitalsCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ places: cached.places, cached: true });
+      return;
+    }
+
+    try {
+      const places = await fetchHospitalsFromOsm(lat, lng, radiusMeters);
+      if (places.length > 0) {
+        hospitalsCache.set(cacheKey, { places, expiresAt: Date.now() + GEO_CACHE_TTL_MS });
+      }
+      res.json({ places, cached: false });
+    } catch (err) {
+      console.error('Nearby hospitals lookup error:', err);
+      res.status(502).json({ error: 'Could not load nearby hospitals from OpenStreetMap right now.' });
+    }
+  });
+
+  app.get('/api/geocode/reverse', async (req, res) => {
+    const lat = Number(req.query?.lat);
+    const lng = Number(req.query?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      res.status(400).json({ error: 'Valid lat and lng query parameters are required.' });
+      return;
+    }
+
+    const cacheKey = `${lat.toFixed(3)}:${lng.toFixed(3)}`;
+    const cached = reverseGeoCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ placeName: cached.placeName });
+      return;
+    }
+
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}&zoom=14`;
+      const data = await fetchJsonWithTimeout(url, {}, 8000);
+      const addr = data?.address || {};
+      const area = addr.suburb || addr.neighbourhood || addr.city_district || addr.town || addr.village;
+      const city = addr.city || addr.state_district || addr.county || addr.state;
+      const placeName =
+        area && city && area !== city
+          ? `${area}, ${city}`
+          : city || area || (typeof data?.display_name === 'string' ? data.display_name.split(',').slice(0, 2).join(', ') : null);
+      if (placeName) {
+        reverseGeoCache.set(cacheKey, { placeName, expiresAt: Date.now() + GEO_CACHE_TTL_MS });
+      }
+      res.json({ placeName: placeName || null });
+    } catch {
+      res.json({ placeName: null });
+    }
   });
 
   app.get('/api/auth/me', (req, res) => {

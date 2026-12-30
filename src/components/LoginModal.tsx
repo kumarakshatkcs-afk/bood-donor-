@@ -61,11 +61,21 @@ export default function LoginModal({ isOpen, initialMode = 'login', onClose }: L
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const normalizedEmail = email.trim();
+    const normalizedEmail = email.trim().toLowerCase();
     const trimmedName = name.trim();
 
     if (!normalizedEmail || !password || (!isLogin && !trimmedName)) {
       setError('Please fill in all required fields.');
+      return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError('Enter a valid email address.');
+      return;
+    }
+
+    if (!isLogin && password.length < 6) {
+      setError('Choose a password with at least 6 characters.');
       return;
     }
 
@@ -159,7 +169,7 @@ export default function LoginModal({ isOpen, initialMode = 'login', onClose }: L
                   </div>
                 )}
 
-                <form onSubmit={handleSubmit} className="space-y-4">
+                <form onSubmit={handleSubmit} noValidate className="space-y-4">
                   {!isLogin && (
                     <>
                       <div className="space-y-2">

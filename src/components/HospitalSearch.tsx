@@ -1,7 +1,8 @@
 import { motion } from 'motion/react';
 import { Search, MapPin, Phone, Activity, Clock, Loader2, Navigation, LocateFixed, Droplets } from 'lucide-react';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useLocation } from '../lib/LocationProvider';
+import { useFirebase } from '../lib/FirebaseProvider';
 import {
   fetchNearbyHospitals,
   formatDistance,
@@ -11,44 +12,54 @@ import {
 } from '../lib/geo';
 
 export default function HospitalSearch() {
+  const { user } = useFirebase();
   const { coords, placeName, status: locStatus, error: locError, refreshLocation } = useLocation();
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'hospital' | 'blood_bank'>('all');
   const [osmPlaces, setOsmPlaces] = useState<NearbyPlace[]>([]);
   const [loadingOsm, setLoadingOsm] = useState(false);
   const [osmError, setOsmError] = useState<string | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
 
-  const latBucket = coords ? Math.round(coords.lat * 100) : null;
-  const lngBucket = coords ? Math.round(coords.lng * 100) : null;
+  // Use live GPS first; if not yet granted, fall back to the signed-in user's real saved GPS location
+  const activeCenter = useMemo(() => {
+    if (coords) return { lat: coords.lat, lng: coords.lng, isSavedFallback: false };
+    if (user?.location && typeof user.location.lat === 'number' && typeof user.location.lng === 'number') {
+      return { lat: user.location.lat, lng: user.location.lng, isSavedFallback: true };
+    }
+    return null;
+  }, [coords, user?.location]);
 
-  useEffect(() => {
-    if (!coords || latBucket === null || lngBucket === null) return;
-    let cancelled = false;
+  const latBucket = activeCenter ? Math.round(activeCenter.lat * 100) : null;
+  const lngBucket = activeCenter ? Math.round(activeCenter.lng * 100) : null;
+
+  const loadFacilities = useCallback(async (lat: number, lng: number) => {
     setLoadingOsm(true);
     setOsmError(null);
-    fetchNearbyHospitals({ lat: coords.lat, lng: coords.lng }, 10000)
-      .then((results) => {
-        if (!cancelled) setOsmPlaces(results);
-      })
-      .catch((err) => {
-        console.error('Overpass hospital search failed:', err);
-        if (!cancelled) setOsmError('Could not load nearby hospitals from OpenStreetMap right now.');
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingOsm(false);
-      });
+    try {
+      const results = await fetchNearbyHospitals({ lat, lng }, 10000);
+      setOsmPlaces(results);
+    } catch (err) {
+      console.error('Nearby hospital search failed:', err);
+      setOsmError(err instanceof Error ? err.message : 'Could not load nearby hospitals from OpenStreetMap right now.');
+    } finally {
+      setLoadingOsm(false);
+    }
+  }, []);
 
-    return () => {
-      cancelled = true;
-    };
+  useEffect(() => {
+    if (!activeCenter || latBucket === null || lngBucket === null) return;
+    void loadFacilities(activeCenter.lat, activeCenter.lng);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [latBucket, lngBucket]);
+  }, [latBucket, lngBucket, retryToken, loadFacilities]);
 
   const combinedHospitals = useMemo(() => {
     return osmPlaces
       .map((p) => ({
         ...p,
-        distanceKm: coords ? haversineDistanceKm(coords, { lat: p.lat, lng: p.lng }) : p.distanceKm,
+        distanceKm: activeCenter
+          ? haversineDistanceKm(activeCenter, { lat: p.lat, lng: p.lng })
+          : p.distanceKm,
       }))
       .filter((h) => {
         if (filterType === 'blood_bank' && !h.isBloodBank) return false;
@@ -59,7 +70,7 @@ export default function HospitalSearch() {
       })
       .sort((a, b) => a.distanceKm - b.distanceKm)
       .slice(0, 12);
-  }, [osmPlaces, coords, searchQuery, filterType]);
+  }, [osmPlaces, activeCenter, searchQuery, filterType]);
 
   return (
     <section id="hospitals" className="py-24 px-6 bg-white overflow-hidden">
@@ -71,8 +82,12 @@ export default function HospitalSearch() {
               Real Hospitals &amp; <span className="text-red-600 italic">Blood Banks</span>.
             </h3>
             <p className="text-gray-500 mt-3 text-sm">
-              {coords
-                ? `Showing real facilities within 10 km of ${placeName || `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`} via OpenStreetMap.`
+              {activeCenter
+                ? `Showing real facilities within 10 km of ${
+                    !activeCenter.isSavedFallback && placeName
+                      ? placeName
+                      : `${activeCenter.lat.toFixed(4)}, ${activeCenter.lng.toFixed(4)}${activeCenter.isSavedFallback ? ' (saved donor location)' : ''}`
+                  } via OpenStreetMap.`
                 : 'Enable your GPS sensor to discover real hospitals and blood banks near you.'}
             </p>
           </div>
@@ -111,7 +126,7 @@ export default function HospitalSearch() {
           </div>
         </div>
 
-        {!coords ? (
+        {!activeCenter ? (
           <div className="bg-gray-50 rounded-[2.5rem] p-12 border border-gray-100 text-center">
             <LocateFixed className="w-12 h-12 text-red-500 mx-auto mb-4" />
             <h4 className="text-xl font-bold text-gray-900 mb-2">
@@ -134,8 +149,15 @@ export default function HospitalSearch() {
             <p className="text-sm font-medium">Searching real hospitals within 10 km...</p>
           </div>
         ) : osmError && combinedHospitals.length === 0 ? (
-          <div className="bg-red-50 border border-red-100 rounded-3xl p-8 text-red-700 text-sm font-medium text-center">
-            {osmError}
+          <div className="bg-red-50 border border-red-100 rounded-3xl p-8 text-red-700 text-sm font-medium text-center space-y-4">
+            <p>{osmError}</p>
+            <button
+              type="button"
+              onClick={() => setRetryToken((t) => t + 1)}
+              className="px-5 py-2.5 bg-red-600 text-white rounded-xl font-bold text-xs hover:bg-red-700 transition-colors"
+            >
+              Retry Lookup
+            </button>
           </div>
         ) : combinedHospitals.length === 0 ? (
           <div className="bg-gray-50 rounded-[2.5rem] p-12 border border-gray-100 text-center text-gray-500 text-sm">
@@ -174,7 +196,7 @@ export default function HospitalSearch() {
                     <MapPin className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                     <span>
                       {hospital.address}
-                      {coords && (
+                      {activeCenter && (
                         <> · <span className="text-red-600 font-bold">{formatDistance(hospital.distanceKm)}</span></>
                       )}
                     </span>

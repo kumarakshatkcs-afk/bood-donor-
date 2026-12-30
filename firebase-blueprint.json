@@ -5,53 +5,119 @@
       "description": "Details of a donor or recipient",
       "type": "object",
       "properties": {
-        "uid": { "type": "string" },
-        "name": { "type": "string" },
-        "email": { "type": "string" },
-        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"] },
+        "uid": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "bloodGroup": {
+          "type": "string",
+          "enum": [
+            "A+",
+            "A-",
+            "B+",
+            "B-",
+            "O+",
+            "O-",
+            "AB+",
+            "AB-"
+          ]
+        },
         "location": {
           "type": "object",
           "properties": {
-            "geohash": { "type": "string" },
-            "lat": { "type": "number" },
-            "lng": { "type": "number" }
+            "geohash": {
+              "type": "string"
+            },
+            "lat": {
+              "type": "number"
+            },
+            "lng": {
+              "type": "number"
+            }
           }
         },
-        "lastDonationDate": { "type": "string", "format": "date-time" },
-        "isDonor": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "lastDonationDate": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "isDonor": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["uid", "name", "email", "bloodGroup", "createdAt"]
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "bloodGroup",
+        "createdAt"
+      ]
     },
     "Hospital": {
       "title": "Hospital",
       "description": "Hospital details and inventory",
       "type": "object",
       "properties": {
-        "name": { "type": "string" },
-        "address": { "type": "string" },
-        "phone": { "type": "string" },
+        "name": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        },
         "location": {
           "type": "object",
           "properties": {
-            "lat": { "type": "number" },
-            "lng": { "type": "number" }
+            "lat": {
+              "type": "number"
+            },
+            "lng": {
+              "type": "number"
+            }
           }
         },
         "inventory": {
           "type": "object",
           "properties": {
-            "A+": { "type": "string" },
-            "A-": { "type": "string" },
-            "B+": { "type": "string" },
-            "B-": { "type": "string" },
-            "O+": { "type": "string" },
-            "O-": { "type": "string" },
-            "AB+": { "type": "string" },
-            "AB-": { "type": "string" }
+            "A+": {
+              "type": "string"
+            },
+            "A-": {
+              "type": "string"
+            },
+            "B+": {
+              "type": "string"
+            },
+            "B-": {
+              "type": "string"
+            },
+            "O+": {
+              "type": "string"
+            },
+            "O-": {
+              "type": "string"
+            },
+            "AB+": {
+              "type": "string"
+            },
+            "AB-": {
+              "type": "string"
+            }
           }
         },
-        "isOpen247": { "type": "boolean" }
+        "isOpen247": {
+          "type": "boolean"
+        }
       }
     },
     "SOSRequest": {
@@ -59,17 +125,35 @@
       "description": "Emergency blood request",
       "type": "object",
       "properties": {
-        "requesterId": { "type": "string" },
-        "bloodGroup": { "type": "string" },
+        "requesterId": {
+          "type": "string"
+        },
+        "bloodGroup": {
+          "type": "string"
+        },
         "location": {
           "type": "object",
           "properties": {
-            "lat": { "type": "number" },
-            "lng": { "type": "number" }
+            "lat": {
+              "type": "number"
+            },
+            "lng": {
+              "type": "number"
+            }
           }
         },
-        "status": { "type": "string", "enum": ["active", "resolved", "cancelled"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "resolved",
+            "cancelled"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
       }
     }
   },

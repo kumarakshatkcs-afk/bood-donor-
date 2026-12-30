@@ -105,17 +105,13 @@ export function getDirectionsUrl(lat: number, lng: number): string {
 
 export async function reverseGeocode(lat: number, lng: number): Promise<string | null> {
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}&zoom=14`;
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
-    });
+    const res = await fetch(
+      `/api/geocode/reverse?lat=${encodeURIComponent(lat.toFixed(5))}&lng=${encodeURIComponent(lng.toFixed(5))}`,
+      { headers: { Accept: 'application/json' } }
+    );
     if (!res.ok) return null;
     const data = await res.json();
-    const addr = data?.address || {};
-    const area = addr.suburb || addr.neighbourhood || addr.city_district || addr.town || addr.village;
-    const city = addr.city || addr.state_district || addr.county || addr.state;
-    if (area && city && area !== city) return `${area}, ${city}`;
-    return city || area || (typeof data?.display_name === 'string' ? data.display_name.split(',').slice(0, 2).join(', ') : null);
+    return typeof data?.placeName === 'string' && data.placeName ? data.placeName : null;
   } catch {
     return null;
   }
@@ -137,64 +133,27 @@ export interface NearbyPlace {
 }
 
 /**
- * Fetches real hospitals and blood banks around the user's GPS coordinates from OpenStreetMap Overpass API.
+ * Fetches real hospitals and blood banks around the user's GPS coordinates via the server proxy
+ * (avoids Safari CORS/406 errors and falls back across Overpass mirrors + Nominatim).
  */
 export async function fetchNearbyHospitals(center: GeoPoint, radiusMeters = 10000): Promise<NearbyPlace[]> {
-  const query = `[out:json][timeout:12];(
-    node["amenity"="hospital"](around:${radiusMeters},${center.lat},${center.lng});
-    way["amenity"="hospital"](around:${radiusMeters},${center.lat},${center.lng});
-    node["healthcare"="blood_bank"](around:${radiusMeters},${center.lat},${center.lng});
-    way["healthcare"="blood_bank"](around:${radiusMeters},${center.lat},${center.lng});
-    node["amenity"="clinic"]["emergency"="yes"](around:${radiusMeters},${center.lat},${center.lng});
-  );out center tags 40;`;
-
-  const res = await fetch('https://overpass-api.de/api/interpreter', {
-    method: 'POST',
-    body: new URLSearchParams({ data: query }),
-  });
+  const res = await fetch(
+    `/api/hospitals/nearby?lat=${encodeURIComponent(center.lat.toFixed(5))}&lng=${encodeURIComponent(center.lng.toFixed(5))}&radius=${encodeURIComponent(String(radiusMeters))}`,
+    { headers: { Accept: 'application/json' } }
+  );
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Backend API unavailable. Run the app with "npm run dev" or "npm start".');
+  }
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(`Overpass API returned ${res.status}`);
+    throw new Error(data?.error || `Hospital lookup failed (${res.status})`);
   }
-  const data = await res.json();
-  const elements: any[] = Array.isArray(data?.elements) ? data.elements : [];
-
-  const seen = new Set<string>();
-  const places: NearbyPlace[] = [];
-
-  for (const el of elements) {
-    const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
-    const lng = typeof el.lon === 'number' ? el.lon : el.center?.lon;
-    if (typeof lat !== 'number' || typeof lng !== 'number') continue;
-    const tags = el.tags || {};
-    const name: string = tags.name || tags['name:en'] || '';
-    if (!name) continue;
-    const dedupeKey = name.toLowerCase().trim();
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-
-    const addrParts = [
-      tags['addr:street'],
-      tags['addr:suburb'] || tags['addr:neighbourhood'],
-      tags['addr:city'],
-    ].filter(Boolean);
-
-    const opening = String(tags.opening_hours || '');
-    const isBloodBank = tags.healthcare === 'blood_bank' || /blood/i.test(name);
-
-    places.push({
-      id: `osm-${el.type}-${el.id}`,
-      name,
-      address: addrParts.length > 0 ? addrParts.join(', ') : `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-      phone: tags.phone || tags['contact:phone'] || tags['emergency:phone'] || 'Not listed',
-      lat,
-      lng,
-      distanceKm: haversineDistanceKm(center, { lat, lng }),
-      isBloodBank,
-      isOpen247: opening.includes('24/7') || tags.emergency === 'yes',
-      emergency: tags.emergency === 'yes',
-      source: 'osm',
-    });
-  }
-
-  return places.sort((a, b) => a.distanceKm - b.distanceKm);
+  const places: NearbyPlace[] = Array.isArray(data?.places) ? data.places : [];
+  return places
+    .map((p) => ({
+      ...p,
+      distanceKm: haversineDistanceKm(center, { lat: p.lat, lng: p.lng }),
+    }))
+    .sort((a, b) => a.distanceKm - b.distanceKm);
 }
